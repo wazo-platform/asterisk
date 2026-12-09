@@ -21,38 +21,34 @@ an instance locked:
 
 The thread sending then waits for the group lock while the PJPROJECT
 thread waits for the instance, and the bridge, the channel and the PJSIP
-serializers of the call stop behind them. A single ioqueue thread serves
-all TURN sessions, so their media stops as well.
+serializers of the call stop behind them. The ioqueue thread serves many
+TURN sessions, so their media stops as well.
 
 ast_rtp_read() now releases the transport lock around the NACK and FIR
 sends of a bundled stream, as ast_rtp_rtcp_handle_nack_locking() does for
 a received NACK since #1946. The FIR and PSFB writers no longer lock the
-instance again. The bundled instance stays alive while the transport is
-released: it belongs to the session media state, which chan_pjsip only
-changes with the channel locked, and ast_read() holds that lock.
+instance again.
+
+Until now the transport lock was also what kept the bundled instance
+alive during the read: the SSRC mapping holds no reference on it, and its
+destructor waits for the transport lock to remove the mapping. A bundled
+stream of a pending media state can be destroyed without the channel
+lock, for example when an SDP negotiation fails. ast_rtp_read() therefore
+takes a reference on the bundled instance while the transport is still
+locked, and drops the packet if the reference count was already zero,
+since that destructor is then waiting for the transport lock. The SRTP
+session is read again after the FIR send.
 ---
 diff --git a/res/res_rtp_asterisk.c b/res/res_rtp_asterisk.c
-index 8feb822c10..73f529e37e 100644
+index 8feb822c10..459764b913 100644
 --- a/res/res_rtp_asterisk.c
 +++ b/res/res_rtp_asterisk.c
-@@ -3550,6 +3550,42 @@ static int rtcp_sendto(struct ast_rtp_instance *instance, void *buf, size_t size
+@@ -3550,6 +3550,25 @@ static int rtcp_sendto(struct ast_rtp_instance *instance, void *buf, size_t size
  	return __rtp_sendto(instance, buf, size, flags, sa, 1, ice, 1);
  }
  
-+/*!
-+ * \brief Release the transport lock held along with a bundled instance lock
-+ *
-+ * __rtp_sendto() only releases the lock of the instance it sends on. When the
-+ * transport is locked too, the send would wait for the PJPROJECT ICE group lock
-+ * with the transport locked, while PJPROJECT callbacks hold the group lock and
-+ * wait for the transport lock.
-+ *
-+ * \pre instance and transport are locked, with transport locked first
-+ * \post only instance is locked; rtp_bundled_transport_relock() restores both
-+ *
-+ * \note The caller must keep instance alive, as ast_read() does by holding the
-+ * channel lock that protects the session media state.
-+ */
++/*! \brief Release the transport lock held with a bundled instance's, so a send never waits for the ICE group lock with it.
++ * \pre transport then instance are locked, and the caller holds a reference on instance */
 +static void rtp_bundled_transport_unlock(struct ast_rtp_instance *instance, struct ast_rtp_instance *transport)
 +{
 +	ao2_ref(transport, +1);
@@ -61,12 +57,7 @@ index 8feb822c10..73f529e37e 100644
 +	ao2_lock(instance);
 +}
 +
-+/*!
-+ * \brief Reacquire the transport lock released by rtp_bundled_transport_unlock()
-+ *
-+ * \pre only instance is locked
-+ * \post transport then instance are locked
-+ */
++/*! \brief Undo rtp_bundled_transport_unlock(): lock transport then instance again */
 +static void rtp_bundled_transport_relock(struct ast_rtp_instance *instance, struct ast_rtp_instance *transport)
 +{
 +	ao2_unlock(instance);
@@ -78,7 +69,7 @@ index 8feb822c10..73f529e37e 100644
  /*! \pre instance is locked */
  static int rtp_sendto(struct ast_rtp_instance *instance, void *buf, size_t size, int flags, struct ast_sockaddr *sa, int *ice)
  {
-@@ -5621,6 +5657,7 @@ static struct ast_frame *red_t140_to_red(struct rtp_red *red)
+@@ -5621,6 +5640,7 @@ static struct ast_frame *red_t140_to_red(struct rtp_red *red)
  	return &red->t140red;
  }
  
@@ -86,7 +77,7 @@ index 8feb822c10..73f529e37e 100644
  static void rtp_write_rtcp_fir(struct ast_rtp_instance *instance, struct ast_rtp *rtp, struct ast_sockaddr *remote_address)
  {
  	unsigned char *rtcpheader;
-@@ -5656,12 +5693,10 @@ static void rtp_write_rtcp_fir(struct ast_rtp_instance *instance, struct ast_rtp
+@@ -5656,12 +5676,10 @@ static void rtp_write_rtcp_fir(struct ast_rtp_instance *instance, struct ast_rtp
  
  	rtcpheader = bdata;
  
@@ -99,7 +90,7 @@ index 8feb822c10..73f529e37e 100644
  		return;
  	}
  
-@@ -5678,10 +5713,9 @@ static void rtp_write_rtcp_fir(struct ast_rtp_instance *instance, struct ast_rtp
+@@ -5678,10 +5696,9 @@ static void rtp_write_rtcp_fir(struct ast_rtp_instance *instance, struct ast_rtp
  	} else {
  		ast_rtcp_calculate_sr_rr_statistics(instance, rtcp_report, rtp->bundled ? *remote_address : rtp->rtcp->them, ice, sr);
  	}
@@ -111,7 +102,7 @@ index 8feb822c10..73f529e37e 100644
  static void rtp_write_rtcp_psfb(struct ast_rtp_instance *instance, struct ast_rtp *rtp, struct ast_frame *frame, struct ast_sockaddr *remote_address)
  {
  	struct ast_rtp_rtcp_feedback *feedback = frame->data.ptr;
-@@ -5720,12 +5754,10 @@ static void rtp_write_rtcp_psfb(struct ast_rtp_instance *instance, struct ast_rt
+@@ -5720,12 +5737,10 @@ static void rtp_write_rtcp_psfb(struct ast_rtp_instance *instance, struct ast_rt
  
  	rtcpheader = bdata;
  
@@ -124,7 +115,7 @@ index 8feb822c10..73f529e37e 100644
  		return;
  	}
  
-@@ -5743,8 +5775,6 @@ static void rtp_write_rtcp_psfb(struct ast_rtp_instance *instance, struct ast_rt
+@@ -5743,8 +5758,6 @@ static void rtp_write_rtcp_psfb(struct ast_rtp_instance *instance, struct ast_rt
  	} else {
  		ast_rtcp_calculate_sr_rr_statistics(instance, rtcp_report, rtp->bundled ? *remote_address : rtp->rtcp->them, ice, sr);
  	}
@@ -133,15 +124,46 @@ index 8feb822c10..73f529e37e 100644
  }
  
  /*! \pre instance is locked */
-@@ -8477,6 +8507,7 @@ static int should_drop_packets(struct ast_sockaddr *addr)
+@@ -7659,6 +7672,14 @@ static void rtp_instance_unlock(struct ast_rtp_instance *instance)
+ 	}
+ }
+ 
++static void rtp_instance_unlock_unref(struct ast_rtp_instance *instance)
++{
++	if (instance) {
++		ao2_unlock(instance);
++		ao2_ref(instance, -1);
++	}
++}
++
+ static int rtp_transport_wide_cc_packet_statistics_cmp(struct rtp_transport_wide_cc_packet_statistics a,
+ 	struct rtp_transport_wide_cc_packet_statistics b)
+ {
+@@ -8477,8 +8498,9 @@ static int should_drop_packets(struct ast_sockaddr *addr)
  static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtcp)
  {
  	struct ast_rtp *rtp = ast_rtp_instance_get_data(instance);
 +	struct ast_rtp_instance *transport = instance;
  	struct ast_srtp *srtp;
- 	RAII_VAR(struct ast_rtp_instance *, child, NULL, rtp_instance_unlock);
+-	RAII_VAR(struct ast_rtp_instance *, child, NULL, rtp_instance_unlock);
++	RAII_VAR(struct ast_rtp_instance *, child, NULL, rtp_instance_unlock_unref);
  	struct ast_sockaddr addr;
-@@ -8890,7 +8921,13 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
+ 	int res, hdrlen = 12, version, payloadtype;
+ 	unsigned char *read_area = rtp->rawdata + AST_FRIENDLY_OFFSET;
+@@ -8583,6 +8605,12 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
+ 		return &ast_null_frame;
+ 	}
+ 	if (child != instance) {
++		/* The mapping holds no reference: take one to outlive parent unlocks. Zero means the destructor
++		 * waits for our parent lock: drop the packet and never release that count (double destroy). */
++		if (!ao2_ref(child, +1)) {
++			child = NULL;
++			return &ast_null_frame;
++		}
+ 		/* It is safe to hold the child lock while holding the parent lock, we guarantee that the locking order
+ 		 * is always parent->child or that the child lock is not held when acquiring the parent lock.
+ 		 */
+@@ -8890,7 +8918,15 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
  		if (rtp->rtp_source_learn.stream_type == AST_MEDIA_TYPE_VIDEO) {
  			ast_debug_rtp(2, "(%p) RTP source has wild gap or packet loss, sending FIR\n",
  				instance);
@@ -151,11 +173,13 @@ index 8feb822c10..73f529e37e 100644
  			rtp_write_rtcp_fir(instance, rtp, &remote_address);
 +			if (child) {
 +				rtp_bundled_transport_relock(instance, transport);
++				/* The SRTP session may have been replaced while the transport was unlocked */
++				srtp = ast_rtp_instance_get_srtp(transport, 0);
 +			}
  		}
  
  		/* This works by going through the progression of the sequence number retrieving buffered packets
-@@ -9135,7 +9172,13 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
+@@ -9135,7 +9171,13 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
  
  			packet_len += res;
  
