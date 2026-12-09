@@ -40,7 +40,7 @@ since that destructor is then waiting for the transport lock. The SRTP
 session is read again after the FIR send.
 ---
 diff --git a/res/res_rtp_asterisk.c b/res/res_rtp_asterisk.c
-index 8feb822c10..459764b913 100644
+index 8feb822c10..b1802e6460 100644
 --- a/res/res_rtp_asterisk.c
 +++ b/res/res_rtp_asterisk.c
 @@ -3550,6 +3550,25 @@ static int rtcp_sendto(struct ast_rtp_instance *instance, void *buf, size_t size
@@ -124,22 +124,20 @@ index 8feb822c10..459764b913 100644
  }
  
  /*! \pre instance is locked */
-@@ -7659,6 +7672,14 @@ static void rtp_instance_unlock(struct ast_rtp_instance *instance)
+@@ -7652,10 +7665,11 @@ static int bridge_p2p_rtp_write(struct ast_rtp_instance *instance,
+ 	return 0;
+ }
+ 
+-static void rtp_instance_unlock(struct ast_rtp_instance *instance)
++static void rtp_instance_unlock_unref(struct ast_rtp_instance *instance)
+ {
+ 	if (instance) {
+ 		ao2_unlock(instance);
++		ao2_ref(instance, -1);
  	}
  }
  
-+static void rtp_instance_unlock_unref(struct ast_rtp_instance *instance)
-+{
-+	if (instance) {
-+		ao2_unlock(instance);
-+		ao2_ref(instance, -1);
-+	}
-+}
-+
- static int rtp_transport_wide_cc_packet_statistics_cmp(struct rtp_transport_wide_cc_packet_statistics a,
- 	struct rtp_transport_wide_cc_packet_statistics b)
- {
-@@ -8477,8 +8498,9 @@ static int should_drop_packets(struct ast_sockaddr *addr)
+@@ -8477,8 +8491,9 @@ static int should_drop_packets(struct ast_sockaddr *addr)
  static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtcp)
  {
  	struct ast_rtp *rtp = ast_rtp_instance_get_data(instance);
@@ -150,7 +148,7 @@ index 8feb822c10..459764b913 100644
  	struct ast_sockaddr addr;
  	int res, hdrlen = 12, version, payloadtype;
  	unsigned char *read_area = rtp->rawdata + AST_FRIENDLY_OFFSET;
-@@ -8583,6 +8605,12 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
+@@ -8583,6 +8598,12 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
  		return &ast_null_frame;
  	}
  	if (child != instance) {
@@ -163,7 +161,7 @@ index 8feb822c10..459764b913 100644
  		/* It is safe to hold the child lock while holding the parent lock, we guarantee that the locking order
  		 * is always parent->child or that the child lock is not held when acquiring the parent lock.
  		 */
-@@ -8890,7 +8918,15 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
+@@ -8890,7 +8911,15 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
  		if (rtp->rtp_source_learn.stream_type == AST_MEDIA_TYPE_VIDEO) {
  			ast_debug_rtp(2, "(%p) RTP source has wild gap or packet loss, sending FIR\n",
  				instance);
@@ -179,7 +177,7 @@ index 8feb822c10..459764b913 100644
  		}
  
  		/* This works by going through the progression of the sequence number retrieving buffered packets
-@@ -9135,7 +9171,13 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
+@@ -9135,7 +9164,13 @@ static struct ast_frame *ast_rtp_read(struct ast_rtp_instance *instance, int rtc
  
  			packet_len += res;
  
