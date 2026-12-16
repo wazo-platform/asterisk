@@ -1046,7 +1046,7 @@ Index: asterisk-22.12.0/apps/app_queue.c
 +		return complete_queue_skills_rules(a->line, a->word, a->pos, a->n);
 +	}
 +
-+	if (a->argc != 3 && a->argc != 4 && a->argc != 5)
++	if (a->argc != 4 && a->argc != 5)
 +		return CLI_SHOWUSAGE;
 +
 +	name = a->argc == 5 ? a->argv[4] : "";
@@ -1116,7 +1116,7 @@ Index: asterisk-22.12.0/apps/app_queue.c
 +		return complete_queue_skills_groups(a->line, a->word, a->pos, a->n);
 +	}
 +
-+	if (a->argc != 3 && a->argc != 4 && a->argc != 5)
++	if (a->argc != 4 && a->argc != 5)
 +		return CLI_SHOWUSAGE;
 +
 +	name = a->argc == 5 ? a->argv[4] : "";
