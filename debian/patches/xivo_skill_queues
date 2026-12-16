@@ -1049,7 +1049,7 @@ Index: asterisk-22.12.0/apps/app_queue.c
 +	if (a->argc != 4 && a->argc != 5)
 +		return CLI_SHOWUSAGE;
 +
-+	name = a->argc == 5 ? a->argv[4] : "";
++	name = a->argc == 5 ? a->argv[4] : NULL;
 +
 +	AST_LIST_LOCK(&skill_rulesets);
 +	AST_LIST_TRAVERSE(&skill_rulesets, rs, entry) {
@@ -1119,7 +1119,7 @@ Index: asterisk-22.12.0/apps/app_queue.c
 +	if (a->argc != 4 && a->argc != 5)
 +		return CLI_SHOWUSAGE;
 +
-+	name = a->argc == 5 ? a->argv[4] : "";
++	name = a->argc == 5 ? a->argv[4] : NULL;
 +
 +	AST_LIST_LOCK(&skills_groups);
 +	AST_LIST_TRAVERSE(&skills_groups, skills, entry) {
@@ -1128,14 +1128,14 @@ Index: asterisk-22.12.0/apps/app_queue.c
 +			if (name) {
 +				ast_cli(a->fd, "Skill group '%s':\n", skills->name);
 +			} else {
-+				ast_cli(a->fd, "  - %-15s: ", skills->name);
++				ast_cli(a->fd, "  - %-15s:", skills->name);
 +			}
 +
 +			while ((skill = ao2_iterator_next(&iter))) {
 +				if (name) {
 +					ast_cli(a->fd, "  - %-15s: %d\n", skill->name, skill->weight);
 +				} else {
-+					ast_cli(a->fd, "%s=%d ", skill->name, skill->weight);
++					ast_cli(a->fd, " %s=%d", skill->name, skill->weight);
 +				}
 +				ao2_ref(skill, -1);
 +			}
